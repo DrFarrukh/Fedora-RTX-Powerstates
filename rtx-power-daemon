@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -u
+
+DEBOUNCE="${DEBOUNCE:-30}"
+INTERVAL="${INTERVAL:-2}"
+
+log() { logger -t rtx-power "$*"; }
+
+get_ac_state() {
+    local p
+    for p in /sys/class/power_supply/*; do
+        [[ -r "$p/type" ]] || continue
+        if [[ "$(cat "$p/type")" == "Mains" ]] && \
+           [[ -r "$p/online" ]] && \
+           [[ "$(cat "$p/online")" == "1" ]]; then
+            echo 1
+            return
+        fi
+    done
+    echo 0
+}
+
+find_nvidia_devices() {
+    local dev vendor class slot sibling
+    NVIDIA_DEVICES=()
+
+    for dev in /sys/bus/pci/devices/*; do
+        [[ -r "$dev/vendor" && -r "$dev/class" ]] || continue
+        vendor="$(cat "$dev/vendor")"
+        class="$(cat "$dev/class")"
+
+        if [[ "$vendor" == "0x10de" && ( "$class" == 0x0300* || "$class" == 0x0302* ) ]]; then
+            NVIDIA_DEVICES+=("$(basename "$dev")")
+            slot="$(basename "$dev" | sed -E 's/\.[0-9]+$//')"
+            for sibling in /sys/bus/pci/devices/"$slot".*; do
+                [[ -e "$sibling" && -r "$sibling/vendor" && -r "$sibling/class" ]] || continue
+                if [[ "$(cat "$sibling/vendor")" == "0x10de" && \
+                      "$(cat "$sibling/class")" == 0x0403* ]]; then
+                    NVIDIA_DEVICES+=("$(basename "$sibling")")
+                fi
+            done
+            return
+        fi
+    done
+}
+
+apply_state() {
+    local state="$1" d
+    find_nvidia_devices
+
+    if [[ "${#NVIDIA_DEVICES[@]}" -eq 0 ]]; then
+        log "No NVIDIA display controller found; nothing to do"
+        return
+    fi
+
+    if [[ "$state" == "1" ]]; then
+        log "AC stable ${DEBOUNCE}s -> keeping RTX awake"
+        for d in "${NVIDIA_DEVICES[@]}"; do
+            [[ -e "/sys/bus/pci/devices/$d/power/control" ]] && \
+                echo on > "/sys/bus/pci/devices/$d/power/control"
+        done
+        systemctl start nvidia-powerd.service 2>/dev/null || true
+    else
+        log "Battery stable ${DEBOUNCE}s -> allowing RTX runtime suspend"
+        systemctl stop nvidia-powerd.service 2>/dev/null || true
+        for d in "${NVIDIA_DEVICES[@]}"; do
+            [[ -e "/sys/bus/pci/devices/$d/power/control" ]] && \
+                echo auto > "/sys/bus/pci/devices/$d/power/control"
+        done
+    fi
+}
+
+seen="$(get_ac_state)"
+stable_since="$(date +%s)"
+applied=""
+log "Daemon started; initial power source=$([[ "$seen" == "1" ]] && echo AC || echo Battery); debounce=${DEBOUNCE}s"
+
+while true; do
+    current="$(get_ac_state)"
+    now="$(date +%s)"
+
+    if [[ "$current" != "$seen" ]]; then
+        seen="$current"
+        stable_since="$now"
+        log "Power source changed -> restarting debounce timer"
+    elif [[ "$applied" != "$current" ]] && (( now - stable_since >= DEBOUNCE )); then
+        apply_state "$current"
+        applied="$current"
+    fi
+
+    sleep "$INTERVAL"
+done

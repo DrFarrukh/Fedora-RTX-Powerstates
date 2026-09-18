@@ -1,0 +1,13 @@
+[Unit]
+Description=Automatic NVIDIA RTX AC/Battery Power Policy
+After=multi-user.target
+ConditionPathExists=/sys/class/power_supply
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rtx-power-daemon
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
