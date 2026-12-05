@@ -137,7 +137,7 @@ Environment=MODE_BATTERY=1920x1080@60.001
 
 List valid modes with `gdctl show`; the current one is shown under *Current mode*. Note `--mode` must be used with `--logical-monitor`, and the logical monitor needs `--primary`.
 
-If the session bus is not yet available (e.g. daemon starts before login) the switch is skipped and logged; it is re-applied on the next AC/battery transition.
+If the session bus or GNOME DisplayConfig is not yet available (e.g. daemon starts before login), GPU power policy still applies immediately after the debounce while the display switch logs once and retries every `INTERVAL` seconds until it succeeds after login.
 
 ## Uninstall
 
@@ -166,6 +166,25 @@ sudo grubby --set-default /boot/vmlinuz-7.2.11-300.fc45.x86_64
 ```
 
 Reboot and verify `cat /proc/driver/nvidia/gpus/*/power` reports `Runtime D3 status: Enabled (fine-grained)`.
+
+To keep `dnf5` and GNOME Software (`libpk_backend_dnf5`) from upgrading the kernel or NVIDIA driver while still allowing normal system updates, add a drop-in lock file:
+
+```bash
+sudo tee /etc/dnf/libdnf5.conf.d/99-lock-kernel-nvidia.conf <<'EOF'
+[main]
+installonly_limit=5
+excludepkgs=kernel*
+  akmod-nvidia
+  kmod-nvidia*
+  nvidia-modprobe
+  nvidia-persistenced
+  nvidia-settings
+  xorg-x11-drv-nvidia*
+EOF
+sudo systemctl restart packagekit dnf5daemon-server
+```
+
+Delete `/etc/dnf/libdnf5.conf.d/99-lock-kernel-nvidia.conf` once a fixed driver/kernel combination is available.
 
 ---
 

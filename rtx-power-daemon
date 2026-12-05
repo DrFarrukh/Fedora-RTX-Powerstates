@@ -8,8 +8,8 @@ INTERVAL="${INTERVAL:-2}"
 SESSION_USER="${SESSION_USER:-qureshi}"
 SESSION_UID="${SESSION_UID:-1000}"
 CONNECTOR="${CONNECTOR:-eDP-1}"
-MODE_AC="${MODE_AC:-1920x1080@144.002}"      # fixed 144 Hz, no VRR
-MODE_BATTERY="${MODE_BATTERY:-1920x1080@60.001}"  # fixed 60 Hz
+MODE_AC="${MODE_AC:-1920x1080@144.002}"          # fixed 144 Hz, no VRR
+MODE_BATTERY="${MODE_BATTERY:-1920x1080@60.001}" # fixed 60 Hz
 
 log() { logger -t rtx-power "$*"; }
 
@@ -51,29 +51,7 @@ find_nvidia_devices() {
     done
 }
 
-# Switch the panel mode inside the user's GNOME/Wayland session.
-apply_display_mode() {
-    local mode="$1" bus
-    [[ -n "$CONNECTOR" && -n "$mode" ]] || return 0
-
-    bus="/run/user/${SESSION_UID}/bus"
-    if [[ ! -S "$bus" ]]; then
-        log "Display: no session bus at $bus; skipping mode switch to $mode"
-        return 0
-    fi
-
-    if runuser -u "$SESSION_USER" -- env \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=${bus}" \
-            XDG_RUNTIME_DIR="/run/user/${SESSION_UID}" \
-            gdctl set --logical-monitor --primary \
-                --monitor "$CONNECTOR" --mode "$mode" >/dev/null 2>&1; then
-        log "Display: switched $CONNECTOR to $mode"
-    else
-        log "Display: gdctl failed to set $CONNECTOR to $mode"
-    fi
-}
-
-apply_state() {
+apply_gpu_state() {
     local state="$1" d
     find_nvidia_devices
 
@@ -94,18 +72,45 @@ apply_state() {
                 echo auto > "/sys/bus/pci/devices/$d/power/control"
         done
     fi
+}
 
-    # Display refresh-rate policy: 144 Hz on AC, 60 Hz on battery.
-    if [[ "$state" == "1" ]]; then
-        apply_display_mode "$MODE_AC"
+# Switch the panel mode inside the user's GNOME/Wayland session.
+# Returns 0 when applied (or disabled), 1 when the session isn't ready yet so caller retries.
+apply_display_mode() {
+    local mode="$1" bus
+    [[ -n "$CONNECTOR" && -n "$mode" ]] || return 0
+
+    bus="/run/user/${SESSION_UID}/bus"
+    if [[ ! -S "$bus" ]]; then
+        if [[ "$display_wait_logged" != "$mode" ]]; then
+            log "Display: session bus not ready yet; will switch $CONNECTOR to $mode after login"
+            display_wait_logged="$mode"
+        fi
+        return 1
+    fi
+
+    if runuser -u "$SESSION_USER" -- env \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=${bus}" \
+            XDG_RUNTIME_DIR="/run/user/${SESSION_UID}" \
+            gdctl set --logical-monitor --primary \
+                --monitor "$CONNECTOR" --mode "$mode" >/dev/null 2>&1; then
+        log "Display: switched $CONNECTOR to $mode"
+        display_wait_logged=""
+        return 0
     else
-        apply_display_mode "$MODE_BATTERY"
+        if [[ "$display_wait_logged" != "$mode" ]]; then
+            log "Display: waiting for GNOME DisplayConfig to set $CONNECTOR to $mode"
+            display_wait_logged="$mode"
+        fi
+        return 1
     fi
 }
 
 seen="$(get_ac_state)"
 stable_since="$(date +%s)"
-applied=""
+applied_gpu=""
+applied_display=""
+display_wait_logged=""
 log "Daemon started; initial power source=$([[ "$seen" == "1" ]] && echo AC || echo Battery); debounce=${DEBOUNCE}s"
 
 while true; do
@@ -115,10 +120,21 @@ while true; do
     if [[ "$current" != "$seen" ]]; then
         seen="$current"
         stable_since="$now"
+        display_wait_logged=""
         log "Power source changed -> restarting debounce timer"
-    elif [[ "$applied" != "$current" ]] && (( now - stable_since >= DEBOUNCE )); then
-        apply_state "$current"
-        applied="$current"
+    elif (( now - stable_since >= DEBOUNCE )); then
+        if [[ "$applied_gpu" != "$current" ]]; then
+            apply_gpu_state "$current"
+            applied_gpu="$current"
+        fi
+
+        if [[ "$applied_display" != "$current" ]]; then
+            if [[ "$current" == "1" ]]; then
+                apply_display_mode "$MODE_AC" && applied_display="$current"
+            else
+                apply_display_mode "$MODE_BATTERY" && applied_display="$current"
+            fi
+        fi
     fi
 
     sleep "$INTERVAL"
