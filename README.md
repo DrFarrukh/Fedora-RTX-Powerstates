@@ -8,10 +8,12 @@ This was built for a Lenovo LOQ with an NVIDIA RTX 5050 Laptop GPU. The script a
 
 ## Policy
 
-| Power source | NVIDIA PCI runtime PM | `nvidia-powerd` |
-|---|---|---|
-| AC | `power/control=on` | started |
-| Battery | `power/control=auto` | stopped |
+| Power source | NVIDIA PCI runtime PM | `nvidia-powerd` | Display refresh mode |
+|---|---|---|---|
+| AC | `power/control=on` | started | fixed 144 Hz (VRR off) |
+| Battery | `power/control=auto` | stopped | fixed 60 Hz (VRR off) |
+
+The display mode is applied via `gdctl` inside the user's GNOME/Wayland session (see *Display refresh-rate policy* below). Set `MODE_AC`/`MODE_BATTERY` to empty to disable this.
 
 A power-source change must remain stable for **30 continuous seconds** before the policy is applied. This debounce avoids rapid D0 ↔ D3 transitions if the charger briefly disconnects/reconnects.
 
@@ -98,6 +100,44 @@ The polling interval defaults to 2 seconds and can similarly be set with:
 ```ini
 Environment=INTERVAL=2
 ```
+
+## Display refresh-rate policy
+
+On AC/battery transitions the daemon can also switch the built-in panel's mode: **fixed 144 Hz on AC** and **fixed 60 Hz on battery** (no VRR in either state). This is what actually saves panel power on battery.
+
+Because `gdctl` must reach the logged-in GNOME/Wayland session, the daemon (running as root) invokes it through `runuser` with the user's session bus:
+
+```bash
+runuser -u "$SESSION_USER" -- env \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$SESSION_UID/bus" \
+    XDG_RUNTIME_DIR="/run/user/$SESSION_UID" \
+    gdctl set --logical-monitor --primary --monitor "$CONNECTOR" --mode "$mode"
+```
+
+Configure via environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SESSION_USER` | current user | Login user owning the Wayland session |
+| `SESSION_UID` | `1000` | UID (for `/run/user/<uid>/bus`) |
+| `CONNECTOR` | `eDP-1` | Output connector (see `gdctl show`) |
+| `MODE_AC` | `1920x1080@144.002` | Fixed AC mode (no `+vrr`) |
+| `MODE_BATTERY` | `1920x1080@60.001` | Fixed battery mode |
+
+Example service override:
+
+```ini
+[Service]
+Environment=SESSION_USER=qureshi
+Environment=SESSION_UID=1000
+Environment=CONNECTOR=eDP-1
+Environment=MODE_AC=1920x1080@144.002
+Environment=MODE_BATTERY=1920x1080@60.001
+```
+
+List valid modes with `gdctl show`; the current one is shown under *Current mode*. Note `--mode` must be used with `--logical-monitor`, and the logical monitor needs `--primary`.
+
+If the session bus is not yet available (e.g. daemon starts before login) the switch is skipped and logged; it is re-applied on the next AC/battery transition.
 
 ## Uninstall
 

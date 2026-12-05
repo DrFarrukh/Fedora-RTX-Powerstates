@@ -4,6 +4,13 @@ set -u
 DEBOUNCE="${DEBOUNCE:-30}"
 INTERVAL="${INTERVAL:-2}"
 
+# Display-mode switching (set both to empty "" to disable)
+SESSION_USER="${SESSION_USER:-qureshi}"
+SESSION_UID="${SESSION_UID:-1000}"
+CONNECTOR="${CONNECTOR:-eDP-1}"
+MODE_AC="${MODE_AC:-1920x1080@144.002}"      # fixed 144 Hz, no VRR
+MODE_BATTERY="${MODE_BATTERY:-1920x1080@60.001}"  # fixed 60 Hz
+
 log() { logger -t rtx-power "$*"; }
 
 get_ac_state() {
@@ -44,16 +51,35 @@ find_nvidia_devices() {
     done
 }
 
+# Switch the panel mode inside the user's GNOME/Wayland session.
+apply_display_mode() {
+    local mode="$1" bus
+    [[ -n "$CONNECTOR" && -n "$mode" ]] || return 0
+
+    bus="/run/user/${SESSION_UID}/bus"
+    if [[ ! -S "$bus" ]]; then
+        log "Display: no session bus at $bus; skipping mode switch to $mode"
+        return 0
+    fi
+
+    if runuser -u "$SESSION_USER" -- env \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=${bus}" \
+            XDG_RUNTIME_DIR="/run/user/${SESSION_UID}" \
+            gdctl set --logical-monitor --primary \
+                --monitor "$CONNECTOR" --mode "$mode" >/dev/null 2>&1; then
+        log "Display: switched $CONNECTOR to $mode"
+    else
+        log "Display: gdctl failed to set $CONNECTOR to $mode"
+    fi
+}
+
 apply_state() {
     local state="$1" d
     find_nvidia_devices
 
     if [[ "${#NVIDIA_DEVICES[@]}" -eq 0 ]]; then
         log "No NVIDIA display controller found; nothing to do"
-        return
-    fi
-
-    if [[ "$state" == "1" ]]; then
+    elif [[ "$state" == "1" ]]; then
         log "AC stable ${DEBOUNCE}s -> keeping RTX awake"
         for d in "${NVIDIA_DEVICES[@]}"; do
             [[ -e "/sys/bus/pci/devices/$d/power/control" ]] && \
@@ -67,6 +93,13 @@ apply_state() {
             [[ -e "/sys/bus/pci/devices/$d/power/control" ]] && \
                 echo auto > "/sys/bus/pci/devices/$d/power/control"
         done
+    fi
+
+    # Display refresh-rate policy: 144 Hz on AC, 60 Hz on battery.
+    if [[ "$state" == "1" ]]; then
+        apply_display_mode "$MODE_AC"
+    else
+        apply_display_mode "$MODE_BATTERY"
     fi
 }
 
