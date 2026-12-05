@@ -6,7 +6,8 @@ echo "Installing RTX power policy..."
 sudo install -Dm755 "$SRC_DIR/rtx-power-daemon" /usr/local/sbin/rtx-power-daemon
 sudo install -Dm644 "$SRC_DIR/rtx-power-daemon.service" /etc/systemd/system/rtx-power-daemon.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now rtx-power-daemon.service
+sudo systemctl enable rtx-power-daemon.service
+sudo systemctl restart rtx-power-daemon.service
 
 echo
 echo "Installed and started."
